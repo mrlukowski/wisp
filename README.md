@@ -1,21 +1,15 @@
 <p align="center">
-  <img src="docs/icon.png" width="90" height="90" alt="Wisp app icon">
+  <img src="docs/wisp-hero.png" width="800" alt="Wisp for macOS. A wave in the menu bar changes to a red exclamation mark when a background process needs attention. Both menus show example readings.">
 </p>
 
-<h1 align="center">Wisp</h1>
-
 <p align="center">
-  A quiet macOS menu bar monitor for runaway processes.<br>
+  <strong>A quiet macOS menu bar monitor for runaway processes.</strong><br>
   <a href="#install">Install</a> · <a href="#using-wisp">Usage</a> · <a href="#alert-rules">Alert rules</a> · <a href="LICENSE">MIT license</a>
 </p>
 
-Wisp watches for sustained memory growth, heavy CPU usage, fast swap growth and sustained disk writes. A small wave sits in your menu bar. When a rule fires, the wave turns into a **red exclamation mark** and you hear a soft, short beep. Click the icon to see what happened.
+Wisp watches for sustained memory growth, heavy CPU usage, fast swap growth and sustained disk writes. When a rule fires, the wave turns into a **red exclamation mark** and you hear a soft, short beep. Click the icon to see what happened or choose **Copy report** to capture the evidence.
 
-<p align="center">
-  <img width="292" src="docs/normal.png" alt="Normal menu header showing CPU, swap and disk write rate">
-  <img width="292" src="docs/alert.png" alt="Example alert showing a Spotlight process using 5.8 GB">
-</p>
-<p align="center"><em>Menu headers rendered with example data.</em></p>
+The preview above illustrates both states with sample data. Your menu shows process names only when a process triggers an alert.
 
 ## Why Wisp exists
 

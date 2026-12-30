@@ -3,3 +3,30 @@
 *.app/
 *.zip
 *.log
+
+# Local configuration, credentials and signing material
+.env
+.env.*
+!.env.example
+.netrc
+.npmrc
+*.pem
+*.p8
+*.p12
+*.pfx
+*.key
+*.cer
+*.mobileprovision
+*.provisionprofile
+*.keychain*
+id_rsa
+id_ed25519
+*.xcuserstate
+xcuserdata/
+
+# Diagnostics may include real process names or local identifiers
+*.crash
+*.ips
+*.trace/
+*.sample.txt
+Wisp-report*

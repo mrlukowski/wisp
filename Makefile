@@ -45,4 +45,4 @@ install: build
 	codesign --verify --strict "$$HOME/Applications/Wisp.app"
 
 zip: build
-	ditto -c -k --keepParent "$(APP)" ".build/Wisp-$(shell uname -m).zip"
+	ditto -c -k --norsrc --noextattr --keepParent "$(APP)" ".build/Wisp-$(shell uname -m).zip"
