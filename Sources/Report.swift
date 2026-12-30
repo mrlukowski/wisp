@@ -31,7 +31,9 @@ enum Report {
                      options: Options, failed: Bool, now: Date = Date()) -> String {
         let info = ProcessInfo.processInfo
         let os = info.operatingSystemVersion
-        let limit = Detector().appLimit
+        let rules = options.thresholds
+        let delay = rules.delays
+        let limit = rules.memoryLimit(info.physicalMemory)
         let stamp = ISO8601DateFormatter()
         func clean(_ input: String) -> String {
             // Process labels are untrusted data. Do not copy paths or control characters.
@@ -103,11 +105,13 @@ enum Report {
         if history.isEmpty { lines.append("None") }
         lines += history.prefix(30).map { row($0.alert, date: $0.date) }
         lines += ["", "## Rules",
-                  "Fast growth: at least 2 GB gained over at least 60 s, reaching 3 GB or more.",
-                  "Per-process limits: \(Units.memory(limit)) for 90 s or \(Units.memory(2 * limit)) immediately. Indexing services have lower limits.",
+                  "Current profile: \(rules.profileName). Repeat cooldown: \(rules.cooldownMinutes) min.",
+                  "Fast growth: at least \(rules.growthGB) GB gained over at least \(delay.growth) s in two or more steps, reaching 3 GB or more.",
+                  "Per process: \(Units.memory(limit)) for \(delay.memory) s or 50% of RAM immediately.",
+                  "Indexing: \(Units.memory(rules.indexingMemory)) for \(delay.indexing) s or 5 GB immediately.",
                   "Critical pressure or swap growth of 2 GB within 120 s.",
-                  options.cpu ? "CPU per process: indexing services 90%, others 200%, for 5 min. 100% = one core." : "CPU alerts disabled.",
-                  options.writes ? "Disk writes: 50 MB/s across drives for 2 min." : "Disk write alerts disabled.",
+                  options.cpu ? "CPU per process: indexing services \(rules.indexingCPUText)%, others \(rules.cpuPercent)%, for \(delay.cpu) s. 100% = one core." : "CPU alerts disabled.",
+                  options.writes ? "Disk writes: \(rules.diskMBps) MB/s across drives for \(delay.disk) s." : "Disk write alerts disabled.",
                   "",
                   "## Analysis request",
                   "Identify sustained anomalies and the supporting readings. Distinguish temporary work from possible runaway growth. Explain what remains uncertain and suggest safe diagnostic checks. Avoid inferring a cause from correlation alone."]

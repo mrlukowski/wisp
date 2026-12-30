@@ -2,7 +2,6 @@ import AppKit
 import ServiceManagement
 import UserNotifications
 
-
 @MainActor
 final class Monitor {
     var reading: Reading?
@@ -12,6 +11,15 @@ final class Monitor {
     var testing = false
     var note: String?
     var login = false
+    private(set) var thresholds = Thresholds.load()
+    var options: Options { Options(cpu: cpu, writes: writes, thresholds: thresholds) }
+
+    func apply(_ value: Thresholds) {
+        guard value.valid, value != thresholds else { return }
+        thresholds = value
+        value.save()
+        if timer != nil && !running { sample() }
+    }
     var sound = !UserDefaults.standard.bool(forKey: "quiet") {
         didSet { UserDefaults.standard.set(!sound, forKey: "quiet") }
     }
@@ -109,7 +117,7 @@ final class Monitor {
             return
         }
         failed = false
-        let result = detector.update(sample, options: Options(cpu: cpu, writes: writes))
+        let result = detector.update(sample, options: options)
         let activeBefore = Set(reading?.alerts.map(\.id) ?? [])
         reading = result
         samples.removeAll { sample.timestamp.timeIntervalSince($0.date) > 900 }
@@ -120,7 +128,8 @@ final class Monitor {
         }
         if history.count > 30 { history.removeLast(history.count - 30) }
         guard let first = result.notify.first else { return }
-        if sound, lastSound.map({ abs(sample.timestamp.timeIntervalSince($0)) >= 120 }) ?? true {
+        let soundInterval = min(120, thresholds.cooldown)
+        if sound, lastSound.map({ abs(sample.timestamp.timeIntervalSince($0)) >= soundInterval }) ?? true {
             play()
             lastSound = sample.timestamp
         }
@@ -132,7 +141,7 @@ final class Monitor {
 
     func report() -> String {
         Report.text(reading, points: samples, history: history,
-                    options: Options(cpu: cpu, writes: writes), failed: failed)
+                    options: options, failed: failed)
     }
 
     private func play() {

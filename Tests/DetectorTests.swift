@@ -218,6 +218,123 @@ struct DetectorTests {
         check(offline.contains("Sampling failed"), "Unavailable readings are explicit")
     }
 
+    private static func profilesAndStorage() {
+        let suite = "WispTests.\(UUID().uuidString)"
+        guard let preferences = UserDefaults(suiteName: suite) else { fatalError("Missing test suite") }
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let initial = Thresholds.load(from: preferences)
+        check(initial == .balanced && Options().thresholds == initial, "First launch preserves Balanced")
+        check(initial.memoryPercent == 25 && initial.growthGB == 2 && initial.cpuPercent == 200 &&
+              initial.diskMBps == 50 && initial.cooldownMinutes == 10, "Balanced thresholds")
+        check(initial.delays.memory == 90 && initial.delays.growth == 60 &&
+              initial.delays.indexing == 60 && initial.delays.cpu == 300 &&
+              initial.delays.disk == 120, "Balanced timing")
+        var custom = initial
+        custom.memoryPercent = 20
+        custom.growthGB = 1.5
+        custom.cpuPercent = 250
+        custom.diskMBps = 70
+        custom.cooldownMinutes = 13
+        custom.delays.growth = 40
+        custom.delays.cpu = 100
+        custom.delays.indexing = 120
+        custom.delays.memory = 150
+        custom.delays.disk = 80
+        for (profile, name) in [(Thresholds.relaxed, "Relaxed"), (.sensitive, "Sensitive"),
+                                (custom, "Custom"), (.balanced, "Balanced")] {
+            check(profile.profileName == name, "Expected \(name) profile")
+            profile.save(to: preferences)
+            check(Thresholds.load(from: preferences) == profile, "\(name) persistence or reset failed")
+        }
+        var invalid = custom
+        invalid.delays.cpu = 0
+        invalid.save(to: preferences)
+        check(Thresholds.load(from: preferences) == .balanced, "Invalid values must not overwrite saved settings")
+        custom.save(to: preferences)
+        for key in (preferences.persistentDomain(forName: suite) ?? [:]).keys {
+            preferences.set(Data("broken".utf8), forKey: key)
+        }
+        check(Thresholds.load(from: preferences) == .balanced, "Malformed preferences fall back to Balanced")
+    }
+
+    private static func customMemoryTiming() {
+        var detector = Detector(physicalMemory: 64 * GiB)
+        let high = process(16 * GiB, name: "Editor", pid: 210)
+        expect(detector.update(sample(0, [high])))
+        expect(detector.update(sample(40, [high])))
+        var custom = Thresholds.balanced
+        custom.memoryPercent = 20
+        custom.delays.memory = 20
+        custom.delays.indexing = 40
+        let options = Options(thresholds: custom)
+        // The new rule must not inherit 60 seconds accumulated under the old rule.
+        expect(detector.update(sample(60, [high]), options: options))
+        let rows = [process(13 * GiB, name: "Editor", pid: 210), process(2560 * MiB)]
+        expect(detector.update(sample(79, rows), options: options))
+        let app = "ram/210/Editor"
+        let indexing = "ram/497/mds_stores"
+        expect(detector.update(sample(80, rows), options: options), alerts: [app], notify: [app])
+        expect(detector.update(sample(118, rows), options: options), alerts: [app])
+        expect(detector.update(sample(119, rows), options: options), alerts: [app, indexing], notify: [indexing])
+
+        var growth = Detector(physicalMemory: 64 * GiB)
+        custom.growthGB = 0.5
+        custom.delays.growth = 20
+        let fast = Options(thresholds: custom)
+        func step(_ t: Double, _ addedMB: UInt64) -> Reading {
+            growth.update(sample(t, [process(4 * GiB + addedMB * MiB, name: "Editor", pid: 210)]),
+                          options: fast)
+        }
+        expect(step(0, 0))
+        expect(step(10, 256))
+        expect(step(20, 512), alerts: [app], notify: [app])
+    }
+
+    private static func customRatesAndReport() {
+        var detector = Detector(physicalMemory: 64 * GiB)
+        var custom = Thresholds.balanced
+        custom.cpuPercent = 50
+        custom.diskMBps = 10
+        custom.delays.cpu = 20
+        custom.delays.disk = 40
+        let options = Options(thresholds: custom)
+        func step(_ t: UInt64) -> Reading {
+            let editor = process(100 * MiB, name: "Editor", pid: 210, cpu: Double(t) / 2)
+            return detector.update(sample(Double(t), [editor], writes: [1: t * 10 * MiB]), options: options)
+        }
+        let cpu = "cpu/210/Editor"
+        expect(step(0))
+        expect(step(19))
+        expect(step(20), alerts: [cpu], notify: [cpu])
+        expect(step(39), alerts: [cpu])
+        expect(step(40), alerts: [cpu, "disk"], notify: ["disk"])
+        // A report with no readings must still describe the user's actual settings.
+        let report = Report.text(nil, points: [], history: [], options: options, failed: false)
+        check(report.contains("50%") && report.contains("10 MB/s"), "Report reflects custom CPU and disk limits")
+    }
+
+    private static func cooldownAndEmergencies() {
+        var detector = Detector(physicalMemory: 64 * GiB)
+        var custom = Thresholds.relaxed
+        custom.memoryPercent = 50
+        custom.cooldownMinutes = 1
+        custom.delays.memory = 300
+        custom.delays.indexing = 300
+        let options = Options(cpu: false, writes: false, thresholds: custom)
+        let emergency = [process(5 * GiB), process(32 * GiB, name: "Editor", pid: 210)]
+        let ids = ["ram/497/mds_stores", "ram/210/Editor", "pressure", "swap"]
+        expect(detector.update(sample(0, swap: 0), options: options))
+        expect(detector.update(sample(1, emergency, swap: 2 * GiB, pressure: 4), options: options),
+               alerts: ids, notify: ids)
+        let ram = "ram/497/mds_stores"
+        let peak = [process(5 * GiB)]
+        expect(detector.update(sample(20), options: options))
+        expect(detector.update(sample(59, peak), options: options), alerts: [ram])
+        expect(detector.update(sample(60), options: options))
+        expect(detector.update(sample(61, peak), options: options), alerts: [ram], notify: [ram])
+        expect(detector.update(sample(121, peak), options: options), alerts: [ram])
+    }
+
     static func main() {
         parseTop()
         spotlight()
@@ -227,6 +344,10 @@ struct DetectorTests {
         cpuAndOptions()
         sleepGap()
         growthAndCopy()
-        print("All 8 Wisp regression groups passed.")
+        profilesAndStorage()
+        customMemoryTiming()
+        customRatesAndReport()
+        cooldownAndEmergencies()
+        print("All 12 Wisp regression groups passed.")
     }
 }

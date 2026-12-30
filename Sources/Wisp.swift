@@ -3,13 +3,14 @@ import UserNotifications
 
 @main
 @MainActor
-final class Wisp: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate, NSMenuDelegate {
+final class Wisp: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate, NSMenuDelegate, NSWindowDelegate {
     private let monitor = Monitor()
     private var item: NSStatusItem!
     private let normal = Signal.icon(alert: false)
     private let alert = Signal.icon(alert: true)
     private let unavailable = Signal.icon(alert: false, unavailable: true)
     private let menu = NSMenu(title: "Wisp")
+    private var settingsWindow: NSWindow?
     private var copiedUntil = Date.distantPast
 
     static func main() {
@@ -68,8 +69,8 @@ final class Wisp: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
         return row
     }
 
-    private func submenu(_ name: String, _ symbol: String) -> NSMenu {
-        let row = add(name, symbol)
+    private func submenu(_ name: String, _ symbol: String, to parent: NSMenu? = nil) -> NSMenu {
+        let row = add(name, symbol, to: parent)
         let list = NSMenu(title: name)
         list.autoenablesItems = false
         row.submenu = list
@@ -106,6 +107,13 @@ final class Wisp: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
         }
         menu.addItem(.separator())
         let settings = submenu("Settings", "gearshape")
+        let sensitivity = submenu("Sensitivity · \(monitor.thresholds.profileName)", "slider.horizontal.3", to: settings)
+        for (index, profile) in Thresholds.presets.enumerated() {
+            let row = add(profile.profileName, nil, #selector(usePreset(_:)), to: sensitivity,
+                          checked: monitor.thresholds == profile)
+            row.tag = index
+        }
+        add("Advanced settings…", "switch.2", #selector(openSettings), to: settings)
         add("Test alert", "bell", #selector(test), to: settings)
         settings.addItem(.separator())
         add("Alert sound", nil, #selector(sound), to: settings, checked: monitor.sound)
@@ -123,6 +131,38 @@ final class Wisp: NSObject, NSApplicationDelegate, UNUserNotificationCenterDeleg
         DispatchQueue.main.async { [weak menu] in
             guard let menu, menu.highlightedItem == nil else { return }
             menu.removeAllItems()
+        }
+    }
+
+    @objc private func usePreset(_ sender: NSMenuItem) {
+        guard Thresholds.presets.indices.contains(sender.tag) else { return }
+        let profile = Thresholds.presets[sender.tag]
+        monitor.apply(profile)
+        (settingsWindow?.contentView as? AlertSettingsView)?.display(profile)
+    }
+
+    @objc private func openSettings() {
+        NSApp.activate()
+        if let existing = settingsWindow {
+            existing.makeKeyAndOrderFront(nil)
+            return
+        }
+        let panel = NSWindow(contentRect: NSRect(origin: .zero, size: AlertSettingsView.size),
+                             styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.title = "Wisp"
+        panel.delegate = self
+        panel.contentView = AlertSettingsView(options: monitor.options) { [weak self] value in
+            self?.monitor.apply(value)
+        }
+        settingsWindow = panel
+        panel.center()
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if let window = notification.object as? NSWindow, window === settingsWindow {
+            settingsWindow = nil
         }
     }
 

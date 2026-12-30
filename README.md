@@ -3,13 +3,13 @@
 </p>
 
 <p align="center">
-  <strong>A quiet macOS menu bar monitor for runaway processes.</strong><br>
-  <a href="#install">Install</a> · <a href="#using-wisp">Usage</a> · <a href="#alert-rules">Alert rules</a> · <a href="LICENSE">MIT license</a>
+  <strong>A lightweight macOS menu bar monitor for runaway processes.</strong><br>
+  <a href="#install">Install</a> · <a href="#using-wisp">Usage</a> · <a href="#alert-sensitivity">Sensitivity</a> · <a href="#alert-rules">Alert rules</a> · <a href="#lightweight-by-design">Resource use</a> · <a href="LICENSE">MIT license</a>
 </p>
 
 Wisp watches for sustained memory growth, heavy CPU usage, fast swap growth and sustained disk writes. When a rule fires, the wave turns into a **red exclamation mark** and you hear a soft, short beep. Click the icon to see what happened or choose **Copy report** to capture the evidence.
 
-The preview above illustrates both states with sample data. Your menu shows process names only when a process triggers an alert.
+Built with **Swift and AppKit**, Wisp samples about once a minute when your Mac is quiet. It loads the settings window only when you open it. There are no third-party packages, background services to install or accounts to create. The preview uses example data.
 
 ## Why Wisp exists
 
@@ -26,7 +26,7 @@ Requires **macOS 14 or later**. Build with a recent Xcode or the Command Line To
 ### From source
 
 1. If `xcode-select -p` cannot find developer tools, run `xcode-select --install` and finish the installer.
-2. Clone the repository using a GitHub account with access. If you have already downloaded the source, open Terminal in its folder and skip the first two lines.
+2. Clone the repository. If you have already downloaded the source, open Terminal in its folder and skip the first two lines.
 3. Build, test and open Wisp.
 
 ```sh
@@ -64,9 +64,41 @@ The report includes the macOS version, RAM capacity, logical CPU count, current 
 
 Wisp has no network client or analytics. It does not collect command arguments, a username, computer name, serial number or file paths for the report. Clipboard managers, Universal Clipboard and notification history may retain data independently. **Review process names and times before sharing.** Copying replaces your current clipboard. Wisp never submits the report for you.
 
+## Alert sensitivity
+
+Choose **Settings → Sensitivity** to switch profiles immediately. **Balanced** keeps the original Wisp thresholds. Pick **Relaxed** for busy builds and virtual machines, or **Sensitive** to investigate an intermittent slowdown.
+
+| Per-process or system limit | Relaxed | Balanced | Sensitive |
+| --- | ---: | ---: | ---: |
+| Memory per process | 35% | 25% | 15% |
+| Memory growth | 4 GB | 2 GB | 1 GB |
+| CPU per process | 300% | 200% | 100% |
+| Writes across drives | 100 MB/s | 50 MB/s | 25 MB/s |
+| Delay for process memory | 180 s | 90 s | 40 s |
+| Delay for growth and indexing memory | 120 s | 60 s | 40 s |
+| Delay for CPU | 300 s | 300 s | 120 s |
+| Delay for writes | 240 s | 120 s | 60 s |
+| Repeat cooldown | 20 min | 10 min | 5 min |
+
+Open **Settings → Advanced settings…** for six sliders. The panel shows the memory limit in GB for your Mac and the separate limits for indexing services.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/settings-dark.png">
+    <img src="docs/settings.png" width="428" alt="Wisp advanced settings with Balanced selected and six threshold controls">
+  </picture>
+</p>
+
+- Set **Memory usage** from 10–50%, **Memory growth** from 0.5–8 GB, **CPU usage** from 50–500% and **Disk writes** from 10–500 MB/s.
+- For **Alert delay**, pick the signal in the dropdown, then adjust its slider from 20–300 seconds. Each of the five signals keeps its own delay. The alert appears at the first qualifying sample.
+- **Alert cooldown** controls how soon the same kind of incident can notify you again after recovery, from 1–60 minutes.
+- Choose **Apply** to save changes locally. A manual adjustment shows **Custom**. Selecting a preset replaces the current values. **Cancel** discards your draft. **Reset to defaults → Apply** restores Balanced and leaves sound, login and notification preferences alone.
+
+The copied report includes the current profile and effective thresholds. Critical memory pressure, rapid swap growth, an indexing service at 5 GB or another process at 50% of RAM trigger at the next reading regardless of the delay.
+
 ## Alert rules
 
-These are Wisp defaults. Memory values use binary units, shown as MB and GB in the menu.
+These are the **Balanced** defaults. Memory values use binary units, shown as MB and GB in the menu.
 
 | Signal | Trigger |
 | --- | --- |
@@ -78,11 +110,13 @@ These are Wisp defaults. Memory values use binary units, shown as MB and GB in t
 | CPU per process | At least 200% for five minutes, or 90% for an indexing service. One fully occupied core equals 100% |
 | Disk writes | At least 50 MB/s across drives for two minutes |
 
-Indexing services include `mds_stores`, `mds`, `mdworker`, `mdworker_shared`, `corespotlightd` and `mdwrite`. They have lower limits to catch unusually large background jobs. The general growth rule applies to every process.
+Indexing services include `mds_stores`, `mds`, `mdworker`, `mdworker_shared`, `corespotlightd` and `mdwrite`. Their memory threshold uses the selected percentage of a 12 GB reference value, capped at 5 GB. Their CPU threshold is 45% of the selected CPU limit. The general growth rule applies to every process.
 
-A continuous condition produces one alert. To avoid repeated signals near a threshold, memory, CPU and write alerts use an 80% recovery level. Rapid growth uses the observed peak. Repeat notifications for the same signal and process name have a ten-minute cooldown. Automatic sounds are spaced at least two minutes apart.
+A continuous condition produces one alert. To avoid repeated signals near a threshold, memory, CPU and write alerts use an 80% recovery level. Rapid growth uses the observed peak. Repeat notifications for the same signal and process name have a ten-minute cooldown by default. Automatic sounds are spaced at least two minutes apart, or one minute if you select the shortest cooldown.
 
-## Resource use and limits
+## Lightweight by design
+
+In five spot checks during the first 90 seconds after launch on an Apple Silicon Mac, **Wisp 1.1.0 used 12–30 MB of memory** according to the `MEM` column in macOS `top`. These readings cover the app process alone. Resource use varies with the Mac, workload and time spent in the interface.
 
 - Wisp uses a native AppKit menu. It samples roughly every 60 seconds at rest and every 20 seconds during follow-up. System pressure events can prompt an earlier sample. Timings depend on macOS scheduling.
 - A short-lived `/usr/bin/top` reads footprint and cumulative CPU time for processes, including other accounts' services. Its transient work is separate from Wisp's own footprint. Wisp uses `sysctl`, Mach CPU counters and IOKit for system data. It installs no privileged helper.
@@ -96,7 +130,7 @@ A continuous condition produces one alert. To avoid repeated signals near a thre
 | `make build` | Compile, sign and verify `.build/Wisp.app` |
 | `make test` | Run deterministic tests for parsing, thresholds, recovery, timing and report privacy |
 | `make check` | Read two live samples and verify the generated sound without playing it |
-| `make preview` | Render both menu headers from synthetic data and exercise a private test pasteboard |
+| `make preview` | Render menu headers and settings, exercise sliders, test a private pasteboard and simulate 24 hours of timeline samples |
 | `make zip` | Create an architecture-specific archive under `.build/` |
 
 The [detector](Sources/Detector.swift) contains threshold logic. [Sampling](Sources/Sample.swift) and [system counters](Sources/SystemMetrics.swift) are separate from the [report formatter](Sources/Report.swift). Changes to alert rules should include a deterministic fixture in [DetectorTests.swift](Tests/DetectorTests.swift).

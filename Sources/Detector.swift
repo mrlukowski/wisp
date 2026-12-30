@@ -1,8 +1,9 @@
 import Foundation
 
-struct Options {
+struct Options: Equatable {
     var cpu = true
     var writes = true
+    var thresholds = Thresholds.balanced
 }
 
 struct Alert: Identifiable {
@@ -28,7 +29,8 @@ struct Detector {
         self.physicalMemory = physicalMemory
     }
 
-    var appLimit: UInt64 { max(2 * GiB, physicalMemory / 4) }
+    private var applied = Options()
+    var appLimit: UInt64 { applied.thresholds.memoryLimit(physicalMemory) }
     private var previous: Sample?
     private var swaps: [(time: Date, bytes: UInt64)] = []
     private var started: [String: Date] = [:]
@@ -63,6 +65,28 @@ struct Detector {
 
     mutating func update(_ sample: Sample, options: Options = Options()) -> Reading {
         let now = sample.timestamp
+        let limits = options.thresholds.valid ? options.thresholds : .balanced
+        let oldLimits = applied.thresholds
+        // Discard evidence only for rules affected by an edit. Do not count
+        // time measured below the new threshold, or lose pressure/swap history.
+        let cpuChanged = applied.cpu != options.cpu || oldLimits.cpuPercent != limits.cpuPercent ||
+                         oldLimits.delays.cpu != limits.delays.cpu
+        let diskChanged = applied.writes != options.writes || oldLimits.diskMBps != limits.diskMBps ||
+                          oldLimits.delays.disk != limits.delays.disk
+        let memoryChanged = oldLimits.memoryPercent != limits.memoryPercent ||
+                            oldLimits.delays.memory != limits.delays.memory ||
+                            oldLimits.delays.indexing != limits.delays.indexing ||
+                            oldLimits.growthGB != limits.growthGB || oldLimits.delays.growth != limits.delays.growth
+        if cpuChanged || diskChanged || memoryChanged {
+            func keep(_ key: String) -> Bool {
+                !(cpuChanged && key.hasPrefix("cpu/") || diskChanged && key == "disk" ||
+                  memoryChanged && key.hasPrefix("ram/"))
+            }
+            started = started.filter { keep($0.key) }
+            active = active.filter(keep)
+            if memoryChanged { rises.removeAll() }
+        }
+        applied = Options(cpu: options.cpu, writes: options.writes, thresholds: limits)
         if let old = previous, !(0...75).contains(now.timeIntervalSince(old.timestamp)) {
             resetWindow()
         }
@@ -75,7 +99,7 @@ struct Detector {
         var observed: [String: Date] = [:]
         var alerts: [Alert] = []
         var notify: [Alert] = []
-        notified = notified.filter { (0..<600).contains(now.timeIntervalSince($0.value)) }
+        notified = notified.filter { (0..<limits.cooldown).contains(now.timeIntervalSince($0.value)) }
 
         // Each candidate must appear in consecutive samples. Cooldown is per
         // signal and name, so a restarting service cannot produce a sound loop.
@@ -108,15 +132,18 @@ struct Detector {
         }
 
         var nextRises: [Int: Rise] = [:]
+        let appThreshold = appLimit
+        let indexThreshold = limits.indexingMemory
+        let growthThreshold = limits.growthBytes
         for process in sample.processes {
             let special = process.isSpotlight
             let bytes = process.bytes
-            let threshold = special ? 3 * GiB : appLimit
-            let emergency = special ? 5 * GiB : appLimit * 2
+            let threshold = special ? indexThreshold : appThreshold
+            let emergency = special ? 5 * GiB : max(2 * GiB, physicalMemory / 2)
             let old = prior[process.pid]
             // Track growth for any process. Keep a single baseline only while it grows.
             var growth: UInt64?
-            if let old, old.name == process.name, seconds >= 1,
+            if !memoryChanged, let old, old.name == process.name, seconds >= 1,
                (old.cpuSeconds ?? 0) <= (process.cpuSeconds ?? .infinity) {
                 var rise = rises[process.pid] ?? Rise(start: now.addingTimeInterval(-seconds),
                     baseline: old.bytes, peak: old.bytes, confirmed: false)
@@ -128,8 +155,8 @@ struct Detector {
                     let delta = bytes - rise.baseline
                     rise.peak = bytes
                     rise.steps += 1
-                    rise.confirmed = rise.steps >= 2 && bytes >= 3 * GiB && delta >= 2 * GiB &&
-                        now.timeIntervalSince(rise.start) >= 60
+                    rise.confirmed = rise.steps >= 2 && bytes >= 3 * GiB && delta >= growthThreshold &&
+                        now.timeIntervalSince(rise.start) >= Double(limits.delays.growth)
                     if rise.confirmed { growth = delta }
                     nextRises[process.pid] = rise
                 }
@@ -138,30 +165,31 @@ struct Detector {
                 let id = "ram/\(process.pid)/\(process.name)"
                 if bytes >= threshold || active.contains(id) || growth != nil {
                     let gain = growth.map { " (+\(Units.memory($0)))" } ?? ""
+                    let delay = special ? limits.delays.indexing : limits.delays.memory
                     observe(id, "ram/\(process.name)", process.name,
                             "\(Units.memory(bytes))\(gain)  ·  PID \(process.pid)", "memorychip",
-                            after: bytes >= emergency || growth != nil ? 0 : (special ? 60 : 90))
+                            after: bytes >= emergency || growth != nil ? 0 : Double(delay))
                 }
             }
 
             // TIME includes CPU time on all cores. One saturated core is 100%.
-            if options.cpu, seconds >= 1, let old, old.name == process.name,
+            if options.cpu, !cpuChanged, seconds >= 1, let old, old.name == process.name,
                let a = old.cpuSeconds, let b = process.cpuSeconds, b >= a {
                 let usage = (b - a) * 100 / seconds
-                let limit: Double = special ? 90 : 200
+                let limit = special ? limits.indexingCPU : Double(limits.cpuPercent)
                 guard usage >= limit * 0.8 else { continue }
                 let cpuKey = "cpu/\(process.pid)/\(process.name)"
                 if usage.isFinite, usage >= limit * (active.contains(cpuKey) ? 0.8 : 1) {
                     observe(cpuKey, "cpu/\(process.name)", process.name,
                             "\(String(format: "%.0f", usage))% CPU  ·  PID \(process.pid)", "cpu",
-                            after: 300, interval: seconds)
+                            after: Double(limits.delays.cpu), interval: seconds)
                 }
             }
         }
-        if options.writes, let rate = writes,
-           rate >= Double(MiB) * (active.contains("disk") ? 40 : 50) {
+        if options.writes, !diskChanged, let rate = writes,
+           rate >= Double(MiB) * Double(limits.diskMBps) * (active.contains("disk") ? 0.8 : 1) {
             observe("disk", "disk", "Sustained disk writes",
-                    "\(Units.rate(rate)) across all drives", "internaldrive", after: 120, interval: seconds)
+                    "\(Units.rate(rate)) across all drives", "internaldrive", after: Double(limits.delays.disk), interval: seconds)
         }
         previous = sample
         rises = nextRises
