@@ -2,7 +2,7 @@ SHELL := /bin/bash
 APP := .build/Wisp.app
 BIN := $(APP)/Contents/MacOS/Wisp
 SRC := $(wildcard Sources/*.swift)
-CORE := Sources/Thresholds.swift Sources/Report.swift Sources/Detector.swift Sources/Sample.swift Sources/SystemMetrics.swift
+CORE := Sources/Thresholds.swift Sources/Report.swift Sources/Detector.swift Sources/SwapWindow.swift Sources/Sample.swift Sources/SystemMetrics.swift
 SDK := $(shell xcrun --sdk macosx --show-sdk-path)
 FLAGS := -swift-version 5 -parse-as-library -target $(shell uname -m)-apple-macosx14.0 -sdk $(SDK) -module-cache-path .build/cache
 SWIFT := xcrun swiftc $(FLAGS)
@@ -22,7 +22,7 @@ $(BIN): $(SRC) Assets/Info.plist Assets/Wisp.icns LICENSE Makefile
 
 test:
 	@mkdir -p .build/cache
-	$(SWIFT) -O $(CORE) Tests/DetectorTests.swift -o .build/tests
+	$(SWIFT) -O $(CORE) Sources/Monitor.swift Sources/Signal.swift Sources/Update*.swift $(wildcard Tests/*Tests.swift) -o .build/tests
 	.build/tests
 
 check:

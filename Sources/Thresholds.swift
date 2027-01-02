@@ -54,7 +54,10 @@ struct Thresholds: Codable, Equatable {
 
     var cooldown: TimeInterval { Double(cooldownMinutes) * 60 }
     var growthBytes: UInt64 { UInt64(growthGB * Double(GiB)) }
-    func memoryLimit(_ ram: UInt64) -> UInt64 { max(2 * GiB, ram * UInt64(memoryPercent) / 100) }
+    func memoryLimit(_ ram: UInt64) -> UInt64 {
+        let percent = UInt64(memoryPercent)
+        return max(2 * GiB, ram / 100 * percent + ram % 100 * percent / 100)
+    }
     // Keep the 1.0 sensitivity for indexers at 25% RAM and 200% CPU.
     var indexingMemory: UInt64 { min(5 * GiB, 12 * GiB * UInt64(memoryPercent) / 100) }
     var indexingCPU: Double { Double(cpuPercent) * 0.45 }

@@ -7,21 +7,19 @@ struct Preview {
     static func main() throws {
         _ = NSApplication.shared
         let now = Date(timeIntervalSince1970: 1_700_000_000)
-        let m = Monitor()
-        func sample(_ size: UInt64) -> Sample {
-            Sample(timestamp: now, processes: [
+        let m = Monitor(thresholds: .balanced, sound: false, banners: false)
+        func sample(_ size: UInt64, at t: UInt64 = 0) -> Sample {
+            Sample(timestamp: now.addingTimeInterval(Double(t)), processes: [
                 ProcessSample(pid: 534, name: "mds_stores", bytes: size, cpuSeconds: 30)
-            ], system: SystemMetrics(swap: 0, pressure: 1, diskWrites: nil, cpu: nil))
+            ], system: SystemMetrics(swap: 0, pressure: 1, diskWrites: [1: t * 18 * MiB / 10],
+                                     cpu: [t * 9, 0, 0, t * 91]))
         }
-        m.reading = Reading(sample: sample(120 * MiB), busy: 9, writes: 1.8 * Double(MiB),
-                            alerts: [], notify: [])
+        m.consume(sample(120 * MiB))
+        m.consume(sample(120 * MiB, at: 60))
         try render(StatusCard(monitor: m), name: "normal")
         precondition(!m.report().contains("mds_stores"))
-        let event = Alert(id: "ram/534/mds_stores", title: "mds_stores",
-                          detail: "5.8 GB  ·  PID 534", symbol: "memorychip", since: now)
-        m.reading = Reading(sample: sample(5800 * MiB), busy: 13, writes: 100,
-                            alerts: [event], notify: [])
-        m.history = [Incident(date: now, alert: event)]
+        m.consume(sample(5940 * MiB, at: 120))
+        precondition(m.alerts.first?.severity == .critical && m.history.count == 1)
         try render(StatusCard(monitor: m), name: "alert")
         precondition(m.report().contains("mds_stores"))
         let pasteboard = NSPasteboard.withUniqueName()

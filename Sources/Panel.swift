@@ -13,9 +13,9 @@ final class StatusCard: NSView {
     init(monitor: Monitor) {
         let reading = monitor.reading
         title = monitor.status
-        first = reading?.alerts.first
+        first = monitor.alerts.first
         alert = monitor.alerting
-        warning = monitor.failed || reading?.sample.system.pressure == 2
+        warning = monitor.failed || monitor.detector.pressureLevel == 2
         stamp = reading?.sample.timestamp.formatted(date: .omitted, time: .shortened) ?? ""
         metrics = [
             ("CPU", reading?.busy.map { "\(Int($0.rounded()))%" } ?? "—"),

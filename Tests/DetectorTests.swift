@@ -3,27 +3,27 @@ import Foundation
 // Deterministic fixtures only. No polling, sleeping, or artificial system load.
 @main
 struct DetectorTests {
-    private static let start = Date(timeIntervalSince1970: 1_700_000_000)
+    static let start = Date(timeIntervalSince1970: 1_700_000_000)
 
-    private static func check(_ condition: Bool, _ message: String,
-                              file: StaticString = #fileID, line: UInt = #line) {
+    static func check(_ condition: Bool, _ message: String,
+                      file: StaticString = #fileID, line: UInt = #line) {
         if !condition { fatalError(message, file: file, line: line) }
     }
 
-    private static func process(_ bytes: UInt64, name: String = "mds_stores",
-                                pid: Int = 497, cpu: Double? = nil) -> ProcessSample {
+    static func process(_ bytes: UInt64, name: String = "mds_stores",
+                        pid: Int = 497, cpu: Double? = nil) -> ProcessSample {
         ProcessSample(pid: pid, name: name, bytes: bytes, cpuSeconds: cpu)
     }
 
-    private static func sample(_ second: Double, _ processes: [ProcessSample] = [],
-                               swap: UInt64? = nil, pressure: Int? = nil,
-                               writes: [UInt64: UInt64]? = nil, cpu: [UInt64]? = nil) -> Sample {
+    static func sample(_ second: Double, _ processes: [ProcessSample] = [],
+                       swap: UInt64? = nil, pressure: Int? = nil,
+                       writes: [UInt64: UInt64]? = nil, cpu: [UInt64]? = nil) -> Sample {
         Sample(timestamp: start.addingTimeInterval(second), processes: processes,
                system: SystemMetrics(swap: swap, pressure: pressure, diskWrites: writes, cpu: cpu))
     }
 
-    private static func expect(_ reading: Reading, alerts: [String] = [], notify: [String] = [],
-                               file: StaticString = #fileID, line: UInt = #line) {
+    static func expect(_ reading: Reading, alerts: [String] = [], notify: [String] = [],
+                       file: StaticString = #fileID, line: UInt = #line) {
         let actual = reading.alerts.map(\.id).sorted()
         let sent = reading.notify.map(\.id).sorted()
         check(actual == alerts.sorted(), "Expected alerts \(alerts), got \(actual)", file: file, line: line)
@@ -328,14 +328,15 @@ struct DetectorTests {
                alerts: ids, notify: ids)
         let ram = "ram/497/mds_stores"
         let peak = [process(5 * GiB)]
-        expect(detector.update(sample(20), options: options))
+        // A missing metric cannot confirm that critical pressure has cleared.
+        expect(detector.update(sample(20, pressure: 1), options: options))
         expect(detector.update(sample(59, peak), options: options), alerts: [ram])
         expect(detector.update(sample(60), options: options))
         expect(detector.update(sample(61, peak), options: options), alerts: [ram], notify: [ram])
         expect(detector.update(sample(121, peak), options: options), alerts: [ram])
     }
 
-    static func main() {
+    @MainActor static func main() {
         parseTop()
         spotlight()
         applications()
@@ -348,6 +349,7 @@ struct DetectorTests {
         customMemoryTiming()
         customRatesAndReport()
         cooldownAndEmergencies()
-        print("All 12 Wisp regression groups passed.")
+        let added = growthTests() + swapTests() + severityTests() + monitorTests() + updateTests()
+        print("All \(12 + added) Wisp regression groups passed (12 original, \(added) new).")
     }
 }

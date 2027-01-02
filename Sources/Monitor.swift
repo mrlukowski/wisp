@@ -2,16 +2,65 @@ import AppKit
 import ServiceManagement
 import UserNotifications
 
+// A delivery decision has no side effects. One batch can produce at most one
+// sound and one banner, even when several processes cross limits together.
+struct Delivery {
+    var playSound = false
+    var banner: Alert?
+    var additional = 0
+}
+
+struct AlertSession {
+    var history: [Incident] = []
+    private var lastSound: (time: Date, priority: Int)?
+
+    mutating func record(_ reading: Reading, sound: Bool, banners: Bool, cooldown: TimeInterval) -> Delivery {
+        record(reading.events, notify: reading.notify, at: reading.sample.timestamp,
+               sound: sound, banners: banners, cooldown: cooldown)
+    }
+
+    mutating func record(_ events: [Alert], notify: [Alert], at now: Date,
+                         sound: Bool, banners: Bool, cooldown: TimeInterval) -> Delivery {
+        if !events.isEmpty {
+            let recent = events.sorted { $0.priority > $1.priority }.prefix(30)
+            let index = history.firstIndex { $0.date <= now } ?? history.endIndex
+            history.insert(contentsOf: recent.map { Incident(date: now, alert: $0) }, at: index)
+            if history.count > 30 { history.removeLast(history.count - 30) }
+        }
+        guard let first = notify.first else { return Delivery() }
+        let allowSound = lastSound.map {
+            first.priority > $0.priority || abs(now.timeIntervalSince($0.time)) >= min(120, cooldown)
+        } ?? true
+        if sound && allowSound { lastSound = (now, first.priority) }
+        return Delivery(playSound: sound && allowSound, banner: banners ? first : nil, additional: notify.count - 1)
+    }
+}
+
 @MainActor
 final class Monitor {
-    var reading: Reading?
-    var history: [Incident] = []
-    var samples: [Point] = []
-    var failed = false
+    private(set) var reading: Reading?
+    private(set) var alerts: [Alert] = []
+    private var session = AlertSession()
+    var history: [Incident] {
+        get { session.history }
+        set { session.history = newValue }
+    }
+    private(set) var samples: [Point] = []
+    private(set) var failed = false
     var testing = false
     var note: String?
     var login = false
-    private(set) var thresholds = Thresholds.load()
+    private(set) var thresholds: Thresholds
+
+    init(physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory,
+         thresholds: Thresholds = .load(), sound: Bool = !UserDefaults.standard.bool(forKey: "quiet"),
+         banners: Bool = UserDefaults.standard.bool(forKey: "banners")) {
+        detector = Detector(physicalMemory: physicalMemory)
+        self.thresholds = thresholds
+        self.sound = sound
+        self.banners = banners
+    }
+
     var options: Options { Options(cpu: cpu, writes: writes, thresholds: thresholds) }
 
     func apply(_ value: Thresholds) {
@@ -20,10 +69,10 @@ final class Monitor {
         value.save()
         if timer != nil && !running { sample() }
     }
-    var sound = !UserDefaults.standard.bool(forKey: "quiet") {
+    var sound: Bool {
         didSet { UserDefaults.standard.set(!sound, forKey: "quiet") }
     }
-    var banners = UserDefaults.standard.bool(forKey: "banners") {
+    var banners: Bool {
         didSet { UserDefaults.standard.set(banners, forKey: "banners") }
     }
     var cpu = !UserDefaults.standard.bool(forKey: "skipCPU") {
@@ -34,10 +83,10 @@ final class Monitor {
     }
 
     var badgeChanged: (() -> Void)?
-    private var detector = Detector()
+    private(set) var detector: Detector
     private var timer: Timer?
     private var running = false
-    private var lastSound: Date?
+    private var pressureEventDuringRead: Date?
     private var previewEnd: Timer?
     private var player: NSSound?
     private var generation = 0
@@ -45,35 +94,56 @@ final class Monitor {
     private var lastAttempt = Date.distantPast
     var status: String {
         if testing { return "Test alert" }
+        if alerting { return "Needs attention" }
         if failed { return "Check failed • Retrying" }
         if reading == nil { return "Checking…" }
-        if alerting { return "Needs attention" }
-        if reading?.sample.system.pressure == 2 { return "Memory pressure rising" }
+        if detector.pressureLevel == 2 { return "Memory pressure rising" }
         return "All clear"
     }
 
-    var alerting: Bool { testing || !(reading?.alerts.isEmpty ?? true) }
+    var alerting: Bool { testing || !alerts.isEmpty }
     var tooltip: String {
         if testing { return "Wisp • Test alert" }
+        if let alert = alerts.first { return "Wisp • \(alert.message)" }
         if failed { return "Wisp • Unable to read processes. Retrying…" }
-        if let alert = reading?.alerts.first { return "Wisp • \(alert.message)" }
         return "Wisp • \(status)"
     }
 
     func start() {
-        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
         source.setEventHandler { [weak self] in
-            guard let self, abs(self.lastAttempt.timeIntervalSinceNow) > 10 else { return }
-            self.sample()
+            guard let self, let event = self.pressureSource?.data else { return }
+            let now = Date()
+            self.deliver(self.pressureChanged(event, at: now))
+            if !event.isDisjoint(with: [.warning, .critical]) {
+                self.sample(at: now, expedited: true)
+            }
         }
         pressureSource = source
         source.resume()
         sample()
     }
 
+    func pressureChanged(_ event: DispatchSource.MemoryPressureEvent, at now: Date) -> Delivery {
+        // Dispatch can coalesce flags. Always surface the most serious event.
+        let level: Int
+        if event.contains(.critical) { level = 4 }
+        else if event.contains(.warning) { level = 2 }
+        else if event.contains(.normal) { level = 1 }
+        else { return Delivery() }
+        if running { pressureEventDuringRead = now }
+        let change = detector.updatePressure(level, at: now, cooldown: thresholds.cooldown)
+        if level == 1 { alerts.removeAll { $0.id == "pressure" } }
+        if let change { alerts.insert(change.event, at: 0) }
+        defer { badgeChanged?() }
+        guard let change else { return Delivery() }
+        return session.record([change.event], notify: change.notify ? [change.event] : [], at: now,
+                              sound: sound, banners: banners, cooldown: thresholds.cooldown)
+    }
+
     private func schedule() {
         timer?.invalidate()
-        let fast = failed || detector.needsFollowUp || (reading?.sample.system.pressure ?? 1) > 1
+        let fast = failed || detector.needsFollowUp
         let timer = Timer(timeInterval: fast ? 20 : 60, repeats: false) { [weak self] _ in
             Task { @MainActor in self?.sample() }
         }
@@ -83,65 +153,95 @@ final class Monitor {
     }
 
     func wake() {
-        generation += 1
-        detector.resetWindow()
-        samples.removeAll()
-        reading = nil
-        badgeChanged?()
+        resetAfterWake()
         sample()
     }
 
-    private func sample() {
-        guard !running else { return }
-        lastAttempt = Date()
+    func resetAfterWake() {
+        generation += 1
+        resetReadings()
+        failed = false
+        badgeChanged?()
+    }
+
+    private func resetReadings() {
+        detector.resetWindow()
+        samples.removeAll()
+        reading = nil
+        alerts = detector.pressureAlert.map { [$0] } ?? []
+    }
+
+    func beginSampling(at now: Date, expedited: Bool = false) -> Int? {
+        guard !running else { return nil }
+        if expedited && (0...10).contains(now.timeIntervalSince(lastAttempt)) {
+            if let timer, timer.fireDate.timeIntervalSince(now) > 20 {
+                timer.fireDate = now.addingTimeInterval(20)
+            }
+            return nil
+        }
+        lastAttempt = now
         running = true
-        let cycle = generation
+        pressureEventDuringRead = nil
+        return generation
+    }
+
+    private func sample(at now: Date = Date(), expedited: Bool = false) {
+        guard let cycle = beginSampling(at: now, expedited: expedited) else { return }
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let sample = autoreleasepool { try? Sampler.read() }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                self.running = false
-                if cycle == self.generation { self.consume(sample); self.schedule() }
-                else { self.sample() }
+                if let delivery = self.finishSampling(sample, cycle: cycle) {
+                    self.deliver(delivery)
+                    self.schedule()
+                } else {
+                    self.sample()
+                }
             }
         }
     }
 
-    func consume(_ sample: Sample?) {
+    func finishSampling(_ sample: Sample?, cycle: Int) -> Delivery? {
+        running = false
+        guard cycle == generation else { return nil }
+        return consume(sample)
+    }
+
+    @discardableResult
+    func consume(_ sample: Sample?) -> Delivery {
         defer { badgeChanged?() }
         guard let sample else {
-            detector.resetWindow()
+            resetReadings()
             failed = true
-            reading = nil
-            samples.removeAll()
-            return
+            return Delivery()
         }
         failed = false
-        let result = detector.update(sample, options: options)
-        let activeBefore = Set(reading?.alerts.map(\.id) ?? [])
+        // A sample queued on the main thread may predate a newer dispatch event.
+        let stale = pressureEventDuringRead.map { sample.timestamp <= $0 } ?? false
+        pressureEventDuringRead = nil
+        let result = detector.update(sample, options: options, ignorePressure: stale)
         reading = result
-        samples.removeAll { sample.timestamp.timeIntervalSince($0.date) > 900 }
+        alerts = result.alerts
+        samples.removeAll { !(0...900).contains(sample.timestamp.timeIntervalSince($0.date)) }
         if samples.count >= 46 { samples.removeFirst() }
         samples.append(Point(result))
-        for alert in result.alerts where !activeBefore.contains(alert.id) {
-            history.insert(Incident(date: sample.timestamp, alert: alert), at: 0)
-        }
-        if history.count > 30 { history.removeLast(history.count - 30) }
-        guard let first = result.notify.first else { return }
-        let soundInterval = min(120, thresholds.cooldown)
-        if sound, lastSound.map({ abs(sample.timestamp.timeIntervalSince($0)) >= soundInterval }) ?? true {
-            play()
-            lastSound = sample.timestamp
-        }
-        if banners {
-            let suffix = result.notify.count > 1 ? " (+\(result.notify.count - 1) more)" : ""
+        // Keep late diagnostics without replacing a newer pressure notification.
+        let superseded = stale && detector.pressureAlert != nil
+        return session.record(result, sound: sound && !superseded, banners: banners && !superseded,
+                              cooldown: thresholds.cooldown)
+    }
+
+    private func deliver(_ decision: Delivery) {
+        if decision.playSound { play() }
+        if let first = decision.banner {
+            let suffix = decision.additional > 0 ? " (+\(decision.additional) more)" : ""
             post(title: first.title + suffix, body: first.detail)
         }
     }
 
     func report() -> String {
         Report.text(reading, points: samples, history: history,
-                    options: options, failed: failed)
+                    options: options, failed: failed, active: alerts)
     }
 
     private func play() {

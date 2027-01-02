@@ -28,7 +28,7 @@ struct Point {
 
 enum Report {
     static func text(_ reading: Reading?, points: [Point], history: [Incident],
-                     options: Options, failed: Bool, now: Date = Date()) -> String {
+                     options: Options, failed: Bool, now: Date = Date(), active: [Alert]? = nil) -> String {
         let info = ProcessInfo.processInfo
         let os = info.operatingSystemVersion
         let rules = options.thresholds
@@ -75,15 +75,16 @@ enum Report {
                 "\(stamp.string(from: p.date)) | \(reading.sample.processes.count) processes",
                 "Largest process footprint: \(p.largest.map(Units.memory) ?? "unavailable")",
                 "Swap used: \(p.swap.map(Units.memory) ?? "—") | Memory pressure: \(pressure(p.pressure))",
-                "Total CPU: \(p.busy.map { String(format: "%.1f%%", $0) } ?? "—") | Disk writes (all drives): \(p.writes.map(Units.rate) ?? "—")",
-                "",
-                "## Active alerts (onset in UTC)"
+                "Total CPU: \(p.busy.map { String(format: "%.1f%%", $0) } ?? "—") | Disk writes (all drives): \(p.writes.map(Units.rate) ?? "—")"
             ]
-            if reading.alerts.isEmpty { lines.append("None") }
-            lines += reading.alerts.map { row($0, date: $0.since) }
         } else {
             lines.append(failed ? "Sampling failed. Current metrics are unavailable." : "Waiting for the first sample.")
         }
+
+        let alerts = active ?? reading?.alerts ?? []
+        lines += ["", "## Active alerts (onset in UTC)"]
+        if alerts.isEmpty { lines.append("None") }
+        lines += alerts.map { row($0, date: $0.since) }
 
         lines += ["", "## Timeline (up to 15 min, oldest first)",
                   "Largest is the maximum process footprint at each sample. Its owner can change.",
@@ -106,10 +107,12 @@ enum Report {
         lines += history.prefix(30).map { row($0.alert, date: $0.date) }
         lines += ["", "## Rules",
                   "Current profile: \(rules.profileName). Repeat cooldown: \(rules.cooldownMinutes) min.",
-                  "Fast growth: at least \(rules.growthGB) GB gained over at least \(delay.growth) s in two or more steps, reaching 3 GB or more.",
-                  "Per process: \(Units.memory(limit)) for \(delay.memory) s or 50% of RAM immediately.",
-                  "Indexing: \(Units.memory(rules.indexingMemory)) for \(delay.indexing) s or 5 GB immediately.",
-                  "Critical pressure or swap growth of 2 GB within 120 s.",
+                  "Growth warning: at least two consecutive increases, each at least 128 MiB/min over the actual interval. Gain ≥ \(rules.growthGB) GB over ≥ \(delay.growth) s, reaching ≥ 3 GB.",
+                  "Per process: Warning at \(Units.memory(limit)) for \(delay.memory) s. Immediate Critical at 50% of RAM (minimum 2 GB), Emergency at 75% (above Critical).",
+                  "Indexing: Warning at \(Units.memory(rules.indexingMemory)) for \(delay.indexing) s. Immediate Critical at 5 GB, Emergency at 8 GB.",
+                  "New memory peaks in severity can notify during cooldown. Each level is recorded once per continuous incident.",
+                  "Critical pressure events can precede a process sample. The alert stays active until macOS reports normal pressure.",
+                  "Swap growth ≥ 2 GB in up to 120 s from the lowest reading or a lower linearly estimated window boundary.",
                   options.cpu ? "CPU per process: indexing services \(rules.indexingCPUText)%, others \(rules.cpuPercent)%, for \(delay.cpu) s. 100% = one core." : "CPU alerts disabled.",
                   options.writes ? "Disk writes: \(rules.diskMBps) MB/s across drives for \(delay.disk) s." : "Disk write alerts disabled.",
                   "",
